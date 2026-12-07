@@ -9,6 +9,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+
 XML = """
 <mujoco model="My first scene">
   <worldbody>
@@ -164,6 +165,8 @@ ax.set_aspect("equal")
 ax.grid(True)
 ax.legend()
 
-fig.savefig("lesson_04_trajectory.png", dpi=150, bbox_inches="tight")
-plt.close(fig)
-print("Saved lesson_04_trajectory.png")
+# fig.savefig("lesson_05_trajectory.png", dpi=150, bbox_inches="tight")
+# plt.close(fig)
+# print("Saved lesson_04_trajectory.png")
+
+
