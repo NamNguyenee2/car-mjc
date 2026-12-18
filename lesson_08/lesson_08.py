@@ -312,8 +312,7 @@ candidates = []
 for v, steering in commands:
 
     trajectory = predict_trajectory(v, steering)
-
-    feasible = is_feasible(trajectory, inflated)
+    feasible   = is_feasible(trajectory, inflated)
 
     candidates.append((trajectory, feasible))
 
