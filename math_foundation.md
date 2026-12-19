@@ -1,6 +1,6 @@
 # Mathematical foundations of obstacle avoidance
 
-The eight lessons follow one car from a velocity command to a decision based on lidar. Lessons 1–3 explain how to move, lesson 4 checks the motion equations, lessons 5–7 turn measurements into a map, and lesson 8 uses that map to choose a command.
+These nine lessons connect motion control, lidar sensing and route planning. Lessons 1–3 model the robot and car, lesson 4 checks numerical integration, and lessons 5–7 turn lidar measurements into a map. Lesson 8 selects a local command. Lesson 9 finds a global route around obstacles.
 
 **Reading convention.** Positions are column vectors in meters. Time is in seconds. Angles are in radians unless marked with a degree symbol. Positive yaw turns left. The world frame $W$ stays fixed. The body frame $B$ moves with the car, with $+x$ forward and $+y$ left. The lidar frame $S$ has the same orientation as the body in these lessons.
 
@@ -199,23 +199,103 @@ Endpoint evidence wins when two beams label the same cell differently. Areas hid
 
 [Lesson 8 code](lesson_08/lesson_08.py) · **Which constant command makes the most progress while satisfying the grid constraint?**
 
-### A. Inflate blocked space
+### A. Why inflate the map?
 
-Let $B$ contain every nonfree cell and everything outside the map. A disk of radius $r$ centered at $p$ overlaps blocked space if some $b\in B$ satisfies $\|p-b\|\le r$. Equivalently, $p$ lies in the Minkowski sum $B\oplus D_r$, the union of radius-$r$ disks around blocked points.
+**The planner tracks one point, but the car occupies an area.** Imagine the rear axle is 0.40 m from a wall directly ahead. The axle lies in free space. The front bumper extends 0.50 m forward, so it already crosses the wall by 0.10 m. Even a perfectly predicted axle trajectory can miss this collision if we check only the original map.
 
-The script adds a 0.10 m margin to the 0.52 m chassis radius. The discrete radius is
+Inflation answers a different question for every map location. If the rear axle were here, would any part of the car touch blocked space or violate our desired margin? We can compute that answer once per map and reuse it for every candidate path.
 
-$$
-m=\left\lceil\frac{0.52+0.10}{0.10}\right\rceil=7.
-$$
+#### From car geometry to forbidden positions
 
-The inflated Boolean mask at row $j$, column $k$ is
+Let $B$ be the closed blocked region, $p$ the rear-axle position and $F$ the car footprint expressed relative to that axle. At yaw $\theta$, the car occupies $p+R(\theta)F$. A collision occurs exactly when
 
 $$
-I[j,k]=\bigvee_{a_1^2+a_2^2\le m^2} B[j+a_1,k+a_2].
+\begin{aligned}
+(p+R(\theta)F)\cap B &\ne \varnothing\\
+&\iff \exists f\in F,\ b\in B:\ p+R(\theta)f=b\\
+&\iff p=b-R(\theta)f\ \text{for some }b,f\\
+&\iff p\in B\oplus[-R(\theta)F].
+\end{aligned}
 $$
 
-The logical OR asks whether any blocked neighbor falls within the integer disk. This is why the plot's shaded area extends beyond the black lidar returns. It includes unknown space and its surroundings, too. The grid uses cell offsets, so it approximates continuous footprint clearance.
+The Minkowski sum $A\oplus C=\{a+c:a\in A,\ c\in C\}$ collects all pairwise sums. The minus sign comes from solving for the axle position. It matters for this car because the nose extends farther ahead of the axle than the tail extends behind it.
+
+For an extra margin $\epsilon$, add a disk $D_\epsilon=\{z:\|z\|_2\le\epsilon\}$ to the forbidden set. The exact rectangular footprint would require checking orientation. We simplify by enclosing the box in a disk centered at the axle.
+
+$$
+r_c=\sqrt{0.50^2+0.14^2}\approx0.5192\ \mathrm m
+\quad\Longrightarrow\quad r_c\approx0.52\ \mathrm m\ \text{rounded up}.
+$$
+
+A disk is unchanged by rotation or reflection. The same 2D mask therefore works for every heading. The tradeoff is that the disk can reject narrow passages where the 0.28 m wide chassis would fit.
+
+#### The distance constraint and the inflated set
+
+Define $\operatorname{dist}(p,B)=\min_{b\in B}\|p-b\|_2$. The signed gap for the disk approximation outside the blocked region is $d_{\rm gap}=\operatorname{dist}(p,B)-r_c$. With $r=r_c+\epsilon$, the forbidden positions are
+
+$$
+B_{\rm inflated}=B\oplus D_r
+=\{p:\operatorname{dist}(p,B)\le r\}.
+$$
+
+This convention blocks equality at the margin. For a workspace $W$, the allowed reference positions satisfy
+
+$$
+p\in W\setminus B_{\rm inflated}
+\iff \operatorname{dist}(p,B)>r_c+\epsilon
+\iff d_{\rm gap}>\epsilon.
+$$
+
+**Worked cylinder example.** When a circular obstacle has center $o$ and radius 0.40 m, the forbidden axle positions form a disk of radius $0.40+0.52+0.10=1.02$ m around $o$.
+
+| Axle-to-center distance | Gap between disks | Decision with 0.10 m margin |
+|---:|---:|---|
+| 0.90 m | −0.02 m | Disks overlap |
+| 0.97 m | 0.05 m | Disks are separate but the margin is violated |
+| 1.10 m | 0.18 m | Passes this obstacle check |
+
+The 1.02 m threshold measures distance from the **cylinder center**. Lidar endpoint cells already represent the **surface**, so the map expands by only $0.52+0.10=0.62$ m. Adding the cylinder radius again would count it twice.
+
+#### From continuous geometry to the NumPy mask
+
+Lesson 8 treats occupied and unknown cells as blocked. Lesson 9 starts with a known Boolean obstacle map. Both treat the exterior as blocked. At resolution $s=0.10$ m per cell, the code rounds the required expansion up to an integer.
+
+$$
+m=\left\lceil\frac{r_c+\epsilon}{s}\right\rceil
+=\left\lceil\frac{0.62}{0.10}\right\rceil=7.
+$$
+
+Let $B[j,k]$ be the original Boolean mask. The inflated mask is a binary dilation with a disk of integer offsets.
+
+$$
+I[j,k]=\bigvee_{a^2+b^2\le m^2}B[j+a,k+b].
+$$
+
+The symbol $\bigvee$ means **any**. One blocked neighbor within the disk is enough. For instance, an offset $(3,4)$ is five cells away and triggers inflation. An offset $(5,5)$ is $\sqrt{50}>7$ cells away and does not trigger it.
+
+| Python operation | Mathematical role |
+|---|---|
+| `grid != FREE` | Select occupied and unknown cells in lesson 8 |
+| `np.pad(..., constant_values=True)` | Treat locations outside the map as blocked |
+| `i**2 + j**2 <= radius**2` | Include offsets in the discrete disk |
+| `inflated |= ...` | Union the shifted masks |
+| `if inflated[cell]` | Reject a predicted axle position in the forbidden set |
+
+#### How inflation changes the optimization
+
+For a fixed initial state, let $p_k(u)$ be the predicted axle position under candidate command $u$. Let $C$ map positions to cells. The feasible command set is
+
+$$
+\mathcal U_{\rm feasible}(m)=
+\{u\in\mathcal U:\ C(p_k(u))\text{ is in bounds and }I_m[C(p_k(u))]=0
+\text{ for every }k=0,\ldots,N\}.
+$$
+
+For the same map and candidates, $m_2\ge m_1$ implies $\mathcal U_{\rm feasible}(m_2)\subseteq\mathcal U_{\rm feasible}(m_1)$. A larger margin can eliminate a route or leave no feasible command. Changing only the steering penalty changes the ranking of feasible commands. Lesson 9 uses the same mask to remove graph nodes before A* searches.
+
+**Experiment.** Raise the margin from 0.10 to 0.15 m. Both give seven cells, so the mask stays identical. Raise it to 0.20 m and the radius becomes eight cells. Compare the candidate paths or the A* route. This stepwise behavior comes from rounding.
+
+**Limits.** A seven-cell radius corresponds to 0.70 m between cell centers along an axis. Grid cells have area, predicted points can lie anywhere inside them, and the planner samples motion at discrete times. Rounding up alone does not guarantee continuous clearance. For more precise checking, measure distance to blocked cell boundaries and test the swept vehicle footprint between poses.
 
 ### B. Predict in one fixed frame
 
@@ -265,3 +345,93 @@ Stopping scores 4.0 when feasible. Driving straight at 0.5 m/s would score 2.5 b
 The result is optimal only among the sampled constant commands. At maximum speed adjacent samples are 0.025 m apart. Discrete checks and a single scan cannot certify continuous collision avoidance. Receding-horizon control would apply the first short interval, acquire a fresh scan and solve again.
 
 **Try it.** Keep the scan fixed and increase the steering penalty. The feasible paths stay the same, but their ranking can change. Increasing the inflation radius instead can remove paths from the feasible set before scoring.
+
+## 9. Global path planning with A*
+
+[Lesson 9 code](lesson_09/lesson_09.py) · **Why would the best route begin by moving away from the goal?**
+
+The start is inside a U-shaped obstacle. The goal is above its closed end, and the opening faces down. A route must first go south, even though the goal lies north. A* can discover that detour because it keeps alternative routes available while searching the known map.
+
+### A. From the inflated grid to a graph
+
+The map spans 10 m on each axis at $s=0.1$ m per cell. Unlike the sensor-centered grid in lesson 7, the plotted origin is the lower-left corner. Node $n=(i,j)$ means row $i$, column $j$, with world center $p(n)=s(j+1/2,i+1/2)^T$.
+
+Lesson 8's inflation gives $m=\lceil(0.52+0.10)/0.1\rceil=7$ cells. Let $I(n)$ be the inflated Boolean mask, including the boundary padding. Build the graph implicitly through `get_neighbors()`.
+
+$$
+\mathcal V=\{n\in\{0,\ldots,99\}^2:I(n)=0\},\qquad
+\mathcal E=\{(n,n')\in\mathcal V^2:\|n-n'\|_1=1\}.
+$$
+
+Every edge moves one cell horizontally or vertically and costs one step. We seek a finite path $\pi=(n_0,\ldots,n_K)$ satisfying
+
+$$
+\min_{\pi,K}\sum_{k=0}^{K-1}c(n_k,n_{k+1}),\qquad
+n_0=(50,50),\quad n_K=(85,50),\quad
+(n_k,n_{k+1})\in\mathcal E.
+$$
+
+With $c=1$, the objective equals $K$. The physical length is $Ks$. A path with 148 nodes has 147 edges because the starting node costs no motion.
+
+### B. Why A* adds two costs
+
+For each discovered node, `g_score` stores the cheapest route found so far from the start. The heuristic estimates the remaining cost. The heap prioritizes the smallest sum.
+
+$$
+f(n)=g(n)+h(n),\qquad h(i,j)=|i-85|+|j-50|.
+$$
+
+At the start, $g=0$ and $h=35$. Moving north to $(51,50)$ gives $f=1+34=35$. Moving south to $(49,50)$ gives $f=1+36=37$. The northern candidate looks better at first. The southern candidate stays in `open_set`, so the planner can return to it when the wall forces a detour. **Expansion order describes the search. The vehicle follows the reconstructed path.**
+
+### C. Bellman optimality and the update in Python
+
+Let $V^*(n)$ denote the true minimum remaining cost. Splitting an optimal path after its first step gives the deterministic Bellman equation for reachable nodes.
+
+$$
+V^*(n_g)=0,\qquad
+V^*(n)=\min_{n'\in\mathcal N(n)}[1+V^*(n')],\quad n\ne n_g.
+$$
+
+The heuristic estimates this cost-to-go. The code updates the complementary quantity, the cost from the start. For each edge from `current` to `neighbor` it performs a relaxation.
+
+$$
+g(n')\leftarrow\min\{g(n'),g(n)+1\}.
+$$
+
+Initially $g(n_0)=0$ and undiscovered costs are infinite. If `tentative_g` improves a cost, `came_from` records the predecessor and the heap receives the new priority. Following predecessors from the goal and reversing the list reconstructs the path.
+
+### D. Why the first goal popped is optimal
+
+**Admissibility** means $0\le h(n)\le V^*(n)$. Removing obstacles can only shorten the best route. On an empty four-connected grid, Manhattan distance is exactly the number of steps needed.
+
+**Consistency** means $h(n)\le 1+h(n')$ on every edge. One move changes one coordinate by one, so Manhattan distance can decrease by at most one. Thus priorities along a candidate path cannot decrease.
+
+$$
+g(n)+h(n)\le g(n)+1+h(n').
+$$
+
+With this consistent heuristic, the first expansion of a node settles its shortest cost. That justifies skipping entries already in `closed_set`. When the goal is popped, $h(n_g)=0$. Any strictly cheaper route would still have a frontier node with a smaller priority, contradicting the heap ordering. Stopping when the goal is first discovered would lack this general guarantee.
+
+### E. Check the U-shaped example
+
+The inflated bottom of each wall reaches row 23, so the path must reach row 22 or lower. On the left, it must reach column 22 or farther left to pass the wall. The symmetric right route reaches column 78 or beyond. This gives a lower bound on the number of moves.
+
+$$
+K\ge \underbrace{(50-22)+(85-22)}_{91\text{ vertical}}
++\underbrace{2(50-22)}_{56\text{ horizontal}}=147.
+$$
+
+The script achieves that bound. The 35-step initial heuristic measures a 3.5 m unobstructed route. The actual shortest grid route is 14.7 m.
+
+| Search on the same inflated map | Path nodes | Length | Expanded nodes |
+|---|---:|---:|---:|
+| A* with Manhattan distance | 148 | 14.7 m | 2,121 |
+| Dijkstra with $h=0$ | 148 | 14.7 m | 5,219 |
+
+These counts use the script's heap tie-breaking and exclude the goal, which returns before insertion into `closed_set`. The heuristic reduced search work without changing the optimal length. Equally short routes can exist.
+
+### F. Complexity and the connection to MPC
+
+For $V$ traversable cells and $E$ directed edges, this bounded-degree grid has $E\le4V$. With a binary heap and consistent heuristic, search takes $O((V+E)\log V)$ time and $O(V+E)$ storage in the worst case, including duplicate heap entries. On this grid those simplify to $O(V\log V)$ and $O(V)$. Map construction and inflation are separate costs.
+
+A* supplies a sequence of positions. A bicycle-model controller also needs heading and steering feasibility. At $L=0.4$ m and $|\delta|\le30^\circ$, the minimum turn radius is about 0.693 m. A sharp grid corner demands an instantaneous heading change. For tracking, use the global path to select local reference points, predict the car's motion, and recheck footprint clearance along the resulting turns. Any smoothing must also be checked because cutting a corner can enter inflated space.
